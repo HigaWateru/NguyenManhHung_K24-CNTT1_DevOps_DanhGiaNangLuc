@@ -4,7 +4,7 @@
 
 set -e
 
-docker rm -f web-tinh >/dev/null 2>&1 || true
+docker rm -f nginx-tinh >/dev/null 2>&1 || true
 
 docker run -d \
   --name nginx-tinh \
