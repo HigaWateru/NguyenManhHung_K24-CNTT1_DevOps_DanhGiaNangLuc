@@ -1,14 +1,14 @@
 # Bài làm DevOps – ShopLite
 
-Họ tên:
-Mã sinh viên:
-Lớp:
-Repository:
+Họ tên: Nguyễn Mạnh Hùng
+Mã sinh viên: B24DTCN422
+Lớp: K24-CNTT1
+Repository: https://github.com/HigaWateru/NguyenManhHung_K24-CNTT1_DevOps_DanhGiaNangLuc
 
 ## Pha 1 (không dùng AI) – tự đánh dấu phần đã push trước mốc 1
 
-- [ ] 4.1.1 Git  - [ ] 4.1.2 Nginx  - [ ] 4.1.3 PostgreSQL
-- [ ] 4.2.1 Dockerfile  - [ ] 4.2.2 docker-compose  - [ ] 4.2.3 CI
+- [x] 4.1.1 Git  - [x] 4.1.2 Nginx  - [x] 4.1.3 PostgreSQL
+- [x] 4.2.1 Dockerfile  - [ ] 4.2.2 docker-compose  - [ ] 4.2.3 CI
 
 ## Pha 2 (được dùng AI)
 
@@ -16,13 +16,31 @@ Repository:
 
 | # | Hiện tượng (lỗi gì, xem ở đâu) | Nguyên nhân | Cách sửa | Kiểm chứng bằng lệnh nào |
 |---|---|---|---|---|
-| 1 |  |  |  |  |
-| 2 |  |  |  |  |
+| 1 | Chạy `docker compose -f junior/docker-compose.yml up -d --build` báo lỗi `unable to prepare context: path ".../junior/app" not found` ngay ở bước build. | File `docker-compose.yml` nằm trong thư mục `junior/` nhưng khai báo `build: ./app`, nên Docker tìm `junior/app` thay vì thư mục `app/` ở gốc repo. | Đổi `build: ./app` thành `build: ../app` trong `junior/docker-compose.yml`. | `docker compose -f junior/docker-compose.yml build api` (build thành công image `shoplite-csv-api`). |
+| 2 | Xem `docker compose -f junior/docker-compose.yml logs api` thấy lỗi `UnknownHostException: postgres` / không kết nối được CSDL. | Dịch vụ `postgres` chỉ nối mạng `data`, còn `api` chỉ nối mạng `backend` nên hai container bị cô lập mạng, không phân giải được tên nhau. | Gắn `api` vào cả hai mạng `data` và `backend` (giữ `gateway` chỉ ở `backend` và `postgres` chỉ ở `data` để phân tách mạng). | `docker compose -f junior/docker-compose.yml logs api` không còn `UnknownHostException`; `curl -s http://localhost:8090/actuator/health` báo `db` là `UP`. |
+| 3 | Xem `docker compose -f junior/docker-compose.yml logs api` báo `Connection to postgres:5433 refused`. | Biến môi trường `DB_PORT` của `api` khai báo `"5433"`, trong khi PostgreSQL trong mạng nội bộ Docker lắng nghe ở cổng mặc định `5432`. | Đổi `DB_PORT: "5433"` thành `DB_PORT: "5432"` trong `junior/docker-compose.yml`. | `curl -s http://localhost:8090/actuator/health` trả `"status":"UP"` và `"db":{"status":"UP","details":{"database":"PostgreSQL",...}}`. |
+| 4 | Chạy `curl -i http://localhost:8090/api/products` báo `Empty reply from server` / `Connection reset by peer` dù container `gateway` vẫn chạy. | `junior/nginx/default.conf` lắng nghe `listen 80;`, nhưng `junior/docker-compose.yml` ánh xạ cổng `"8090:8080"` thay vì `"8090:80"`. | Sửa `ports` của `gateway` từ `"8090:8080"` thành `"8090:80"`. | `curl -i http://localhost:8090/api/products` trả HTTP `200 OK` và `[]`; `curl -s http://localhost:8090/actuator/health` trả `UP`. |
+| 5 | Khởi động lần đầu trên volume trống (`down -v` rồi `up -d`), `api` chạy trước khi `postgres` khởi tạo xong nên lỗi kết nối và phải khởi động lại; `docker compose ps` không có trạng thái `(healthy)`. | `postgres` và `api` thiếu `healthcheck`; `depends_on` của `api` chỉ chờ container `postgres` start chứ chưa chờ `service_healthy`; `gateway` chưa chờ `api` healthy. | Thêm `healthcheck` (`pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB` cho `postgres`, `wget -qO- http://localhost:8080/actuator/health \| grep -q '"status":"UP"'` cho `api`), dùng `depends_on` với `condition: service_healthy` cho `api` và `gateway`. | `docker compose -f junior/docker-compose.yml down -v && docker compose -f junior/docker-compose.yml up -d --build`, sau đó `docker compose -f junior/docker-compose.yml ps` thấy `postgres` và `api` đều `(healthy)`, và `docker inspect -f '{{.RestartCount}}' shoplite-csv-api-1` trả `0`. |
+| 6 | Nâng cao (4.3.4a, 4.3.4b): các dịch vụ chưa có chính sách tự khởi động lại và `api` chưa có giới hạn bộ nhớ (`Memory=0`). | `junior/docker-compose.yml` chưa khai báo `restart` cho các dịch vụ và chưa đặt `deploy.resources.limits.memory` cho `api`. | Thêm `restart: unless-stopped` cho cả 3 dịch vụ, chỉ giữ `ports` ở `gateway` (không mở cổng ở `postgres` và `api`), và thêm `deploy.resources.limits.memory: 512M` cho `api`. | `docker inspect --format '{{.Name}} Restart={{.HostConfig.RestartPolicy.Name}} Mem={{.HostConfig.Memory}} Ports={{.HostConfig.PortBindings}}' shoplite-csv-postgres-1 shoplite-csv-api-1 shoplite-csv-gateway-1` (`api` có `Mem=536870912`, cả 3 có `unless-stopped`, chỉ `gateway` mở cổng `8090`). |
 
 ### Pipeline phát hành (release.yml): lỗi đã sửa
+
+| # | Hiện tượng (lỗi gì, xem ở đâu) | Nguyên nhân | Cách sửa | Kiểm chứng bằng lệnh nào |
+|---|---|---|---|---|
+| 1 | Job không chạy được / bị kẹt hàng đợi với nhãn runner không hợp lệ (tab GitHub Actions). | Dòng `runs-on` bị viết sai chính tả thành `ubuntu-lastest`. | Đổi thành `runs-on: ubuntu-latest`. | Push tag `deploy-*` và xem tab Actions thấy job chạy trên runner `ubuntu-latest`. |
+| 2 | Bước `Test` thất bại với lỗi `./gradlew: No such file or directory` (log job trên Actions). | Script `gradlew` nằm trong thư mục `app/`, nhưng lệnh `./gradlew test` chạy ở thư mục gốc repository. | Thêm `working-directory: app` và chạy `chmod +x gradlew && ./gradlew test --no-daemon` (kèm `cache: gradle` trong `setup-java@v4`). | Chạy cục bộ `cd app && ./gradlew test --no-daemon` (`BUILD SUCCESSFUL`) và xem job `test` xanh trên Actions. |
+| 3 | Bước đẩy image lên GHCR báo lỗi `denied: permission_denied: write_package` / `403 Forbidden`. | Workflow chưa khai báo `permissions`, khiến `GITHUB_TOKEN` không có quyền ghi package vào GHCR. | Thêm `permissions: { contents: read, packages: write }` cho job `release` (và `contents: read` cho job `test`). | Xem bước `Build and push` trên Actions đẩy manifest lên GHCR thành công. |
+| 4 | Bước `Login GHCR` lỗi không đăng nhập được hoặc push sang `ghcr.io` bị `unauthorized`. | Khai báo sai tên miền `registry: ghcr.com` thay vì `ghcr.io`. | Sửa `registry: ghcr.com` thành `registry: ghcr.io`. | Xem log bước `Login to GHCR` trên Actions báo `Login Succeeded`. |
+| 5 | Bước `Build and push` báo lỗi `failed to read dockerfile: open Dockerfile: no such file or directory`. | Với `docker/build-push-action@v6`, thuộc tính `file` tính tương đối theo gốc repo chứ không phải theo `context: ./app`. | Đổi `file: Dockerfile` thành `file: ./app/Dockerfile` và thêm bước `docker/setup-buildx-action@v3`. | Kiểm tra build cục bộ `docker build -f ./app/Dockerfile ./app` và xem bước `Build and push` xanh trên Actions. |
+| 6 | Bước `Build and push` báo `invalid tag "ghcr.io/HigaWateru/shoplite-api:deploy-1": repository name must be lowercase`. | Tên tài khoản GitHub `HigaWateru` có chữ hoa, dùng trực tiếp `${{ github.repository_owner }}` vi phạm chuẩn chữ thường của Docker/GHCR. | Thêm bước `Set lowercase repository owner` dùng `tr '[:upper:]' '[:lower:]'` ghi ra `$GITHUB_OUTPUT` và dùng `${{ steps.owner.outputs.value }}` trong `tags`. | Xem image xuất hiện tại `ghcr.io/higawateru/shoplite-api:<tag>` và chạy được bằng `docker run`. |
+| 7 | Nâng cao (4.3.4c, 4.3.4d): chưa tách chặn push theo kết quả test, thiếu tag `latest`, và `/api/version` của image phát hành vẫn trả `dev`. | Chưa tách job `release` phụ thuộc `needs: test`, thiếu tag `latest` và chưa truyền `build-args: APP_VERSION=${{ github.ref_name }}`. | Tách 2 job `test` → `release` (`needs: test`), gắn cả 2 tag (`<ref_name>` và `latest`), truyền `build-args: APP_VERSION=${{ github.ref_name }}` khớp `ARG APP_VERSION` trong `app/Dockerfile`. | `docker build -t shoplite-test:deploy-1 --build-arg APP_VERSION=deploy-1 app` rồi `docker run --rm -e SPRING_PROFILES_ACTIVE=local -p 8080:8080 ghcr.io/higawateru/shoplite-api:deploy-1` và `curl -s http://localhost:8080/api/version` trả `{"version":"deploy-1"}`. |
 
 ### Nhật ký dùng AI
 
 | # | Bạn hỏi AI điều gì | AI gợi ý gì | Bạn giữ / sửa / bỏ, vì sao |
 |---|---|---|---|
-| 1 |  |  |  |
+| 1 | Gửi `junior/docker-compose.yml`, `junior/nginx/default.conf` kèm lỗi `junior/app not found` và nhờ rà soát toàn bộ lỗi build, mạng, cổng trong hệ thống `junior/`. | Đề xuất sửa `build: ../app`, `DB_PORT: "5432"`, cổng `gateway` thành `"8090:80"`, và gộp cả 3 dịch vụ vào chung 1 mạng `backend` (bỏ mạng `data`). | **Giữ** sửa `build: ../app`, `DB_PORT: "5432"` và `"8090:80"`. **Sửa/Bỏ** gợi ý gộp chung 1 mạng: giữ nguyên tách 2 mạng `data` và `backend`, chỉ cho `api` tham gia cả hai mạng để `gateway` không thể truy cập trực tiếp vào `postgres`. |
+| 2 | Hỏi cách bổ sung `healthcheck` cho `postgres:16-alpine` và `api` (`eclipse-temurin:17-jre-alpine`) cùng `depends_on` để khởi động lần đầu trên volume trống không lỗi. | Gợi ý `pg_isready` cho `postgres`, `curl -f http://localhost:8080/actuator/health` cho `api` (kèm cài thêm `curl` vào `app/Dockerfile`), và `depends_on` với `condition: service_healthy`. | **Giữ** `pg_isready` (dùng `$$POSTGRES_USER` và `$$POSTGRES_DB` tránh hardcode) và `condition: service_healthy` cho `api` lẫn `gateway`. **Sửa** healthcheck của `api` sang `wget -qO- http://localhost:8080/actuator/health \| grep -q '"status":"UP"'` và **bỏ** việc cài `curl` vào `app/Dockerfile`, vì Alpine JRE có sẵn BusyBox `wget`/`grep`, không cần tăng kích thước image hay sửa Dockerfile của Pha 1. |
+| 3 | Hỏi cách thêm giới hạn bộ nhớ cho `api`, chính sách khởi động lại và cô lập cổng cho hệ thống `junior/` theo yêu cầu nâng cao 4.3.4a, 4.3.4b. | Gợi ý dùng `deploy.resources.limits.memory: 512M`, `restart: always` cho cả 3 service và mở tạm cổng `5432:5432` cho `postgres` để dễ kiểm tra DB từ máy host. | **Giữ** `deploy.resources.limits.memory: 512M` (đã xác minh `HostConfig.Memory=536870912` qua `docker inspect`). **Sửa** `restart: always` thành `restart: unless-stopped` để tôn trọng thao tác `docker stop` chủ động khi bảo trì. **Bỏ** mở cổng `5432` cho `postgres` vì yêu cầu 4.3.4a quy định chỉ `gateway` được mở cổng ra máy. |
+| 4 | Gửi `.github/workflows/release.yml` đang lỗi và hỏi các nguyên nhân khiến pipeline thất bại khi chạy test và đẩy image lên GHCR. | Chỉ ra lỗi `ubuntu-lastest`, `working-directory: app` cho `./gradlew test`, thiếu `permissions: packages: write`, sai `ghcr.com` → `ghcr.io`, sai `file: ./app/Dockerfile`; giữ nguyên tag dùng `${{ github.repository_owner }}`. | **Giữ** toàn bộ 5 bản sửa trên và thêm `docker/setup-buildx-action@v3`. **Sửa** cách tạo tag image: bổ sung bước chuyển `github.repository_owner` sang chữ thường bằng `tr '[:upper:]' '[:lower:]'` vì tài khoản `HigaWateru` có ký tự viết hoa, sẽ bị GHCR từ chối nếu giữ nguyên. |
+| 5 | Hỏi cách nâng cấp `release.yml` để chỉ đẩy image khi test xanh, gắn thêm tag `latest`, và để `/api/version` trả đúng tên tag phát hành (4.3.4c, 4.3.4d). | Đề xuất tách 2 job `test` và `release` (`needs: test`), truyền `build-args: APP_VERSION=${{ github.ref_name }}` cho `docker/build-push-action@v6`, và dùng `docker/metadata-action` để quản lý tag/label. | **Giữ** thiết kế 2 job `test` → `release` (`needs: test`), gắn 2 tag (`<ref_name>` + `latest`), và truyền `build-args: APP_VERSION=${{ github.ref_name }}` (khớp `ARG/ENV APP_VERSION` đã có trong `app/Dockerfile`). **Bỏ** `docker/metadata-action` vì dư thừa cho 2 tag cố định, tự khai báo `tags` và `labels` trực tiếp ngắn gọn và dễ kiểm soát hơn. |
