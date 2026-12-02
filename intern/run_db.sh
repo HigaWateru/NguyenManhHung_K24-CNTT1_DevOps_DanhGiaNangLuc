@@ -4,7 +4,7 @@
 
 #!/bin/sh
 
-docker rm -f db-thu >/dev/null 2>&1 || true
+docker rm -f pg-csv >/dev/null 2>&1 || true
 
 docker run -d \
   --name pg-csv \
